@@ -1,0 +1,15 @@
+{
+  "name": "cep-extractor",
+  "version": "1.0.0",
+  "description": "Paste a Banxico CEP link, get the beneficiary name and the CEP XML",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test"
+  }
+}

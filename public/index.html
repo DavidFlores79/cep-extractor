@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CEP Extractor</title>
+  <style>
+    :root {
+      --bg: #f5f6f8; --surface: #ffffff; --text: #16191f; --muted: #626a78; --border: #dde1e7;
+      --accent: #1f4e8c; --accent-text: #ffffff; --ok: #1d7a46; --err: #b42318; --err-bg: #fdf0ef;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111317; --surface: #1a1d23; --text: #e8eaee; --muted: #9aa2b0; --border: #2c313a;
+        --accent: #6b9be0; --accent-text: #0d1420; --ok: #5cc68a; --err: #f2867c; --err-bg: #2a1716;
+      }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+    main { max-width: 860px; margin: 0 auto; padding: 32px 16px 64px; }
+    h1 { font-size: 22px; margin: 0 0 4px; }
+    .lead { color: var(--muted); margin: 0 0 20px; }
+    textarea {
+      width: 100%; min-height: 110px; resize: vertical; padding: 12px; border-radius: 8px;
+      border: 1px solid var(--border); background: var(--surface); color: var(--text);
+      font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+    .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0 24px; }
+    button {
+      border: 1px solid var(--border); background: var(--surface); color: var(--text);
+      padding: 7px 14px; border-radius: 6px; font: inherit; font-size: 14px; cursor: pointer;
+    }
+    button:hover:not(:disabled) { border-color: var(--accent); }
+    button:disabled { opacity: .55; cursor: default; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+    .spacer { flex: 1; }
+    .hint { color: var(--muted); font-size: 13px; }
+    ol { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+    li { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 14px 16px; }
+    li.error { background: var(--err-bg); border-color: var(--err); }
+    .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+    .name { font-size: 18px; font-weight: 650; flex: 1; min-width: 200px; overflow-wrap: anywhere; }
+    .meta { color: var(--muted); font-size: 13px; margin-top: 4px; overflow-wrap: anywhere; }
+    .msg { color: var(--err); flex: 1; min-width: 200px; }
+    .pending { color: var(--muted); flex: 1; }
+    .link { font: 12px ui-monospace, Menlo, monospace; color: var(--muted); margin-top: 6px; overflow-wrap: anywhere; }
+    .copied { color: var(--ok); }
+  </style>
+</head>
+<body>
+<main>
+  <h1>CEP Extractor</h1>
+  <p class="lead">Pega uno o varios enlaces de CEP de Banxico (uno por línea) para obtener el nombre del beneficiario y descargar el XML.</p>
+
+  <textarea id="links" placeholder="https://www.banxico.org.mx/cep/go?i=...&amp;s=...&amp;d=..." spellcheck="false" autofocus></textarea>
+  <div class="bar">
+    <button id="run" class="primary">Obtener nombres</button>
+    <button id="clear">Limpiar</button>
+    <span class="spacer"></span>
+    <button id="copyAll" hidden>Copiar todos los nombres</button>
+    <button id="csv" hidden>Descargar CSV</button>
+  </div>
+
+  <ol id="results"></ol>
+</main>
+
+<script>
+  const CONCURRENCY = 3;
+  const $ = (id) => document.getElementById(id);
+  const linksEl = $('links');
+  const resultsEl = $('results');
+  let results = [];
+
+  function el(tag, props = {}, ...children) {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children);
+    return node;
+  }
+
+  async function copy(text, button) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // navigator.clipboard only exists on https/localhost; fall back when opened by LAN IP
+      const area = el('textarea', { value: text });
+      document.body.append(area);
+      area.select();
+      document.execCommand('copy');
+      area.remove();
+    }
+    const label = button.textContent;
+    button.textContent = 'Copiado';
+    button.classList.add('copied');
+    setTimeout(() => { button.textContent = label; button.classList.remove('copied'); }, 1200);
+  }
+
+  function download(filename, content, type) {
+    const a = el('a', { href: URL.createObjectURL(new Blob([content], { type })), download: filename });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  }
+
+  function render() {
+    resultsEl.replaceChildren(...results.map((r) => {
+      if (r.status === 'pending') {
+        return el('li', {}, el('div', { className: 'row' }, el('span', { className: 'pending', textContent: 'Consultando Banxico…' })),
+          el('div', { className: 'link', textContent: r.url }));
+      }
+      if (r.status === 'error') {
+        return el('li', { className: 'error' }, el('div', { className: 'row' }, el('span', { className: 'msg', textContent: r.error })),
+          el('div', { className: 'link', textContent: r.url }));
+      }
+      const d = r.data;
+      const copyBtn = el('button', { textContent: 'Copiar', onclick: () => copy(d.nombre, copyBtn) });
+      const xmlBtn = el('button', {
+        textContent: 'XML',
+        onclick: () => download(`CEP_${d.claveRastreo || 'banxico'}.xml`, d.xml, 'application/xml'),
+      });
+      const meta = [
+        d.claveRastreo,
+        d.monto != null && `$${d.monto}`,
+        d.fechaOperacion && `${d.fechaOperacion}${d.hora ? ' ' + d.hora : ''}`,
+        d.ordenante.banco && d.beneficiario.banco && `${d.ordenante.banco} → ${d.beneficiario.banco}`,
+        d.beneficiario.rfc && `RFC ${d.beneficiario.rfc}`,
+      ].filter(Boolean).join(' · ');
+      return el('li', {}, el('div', { className: 'row' }, el('span', { className: 'name', textContent: d.nombre }), copyBtn, xmlBtn),
+        el('div', { className: 'meta', textContent: meta }));
+    }));
+    const ok = results.filter((r) => r.status === 'ok');
+    $('copyAll').hidden = $('csv').hidden = ok.length < 1;
+  }
+
+  async function lookup(r) {
+    try {
+      const res = await fetch('/api/cep', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ url: r.url }),
+      });
+      const body = await res.json().catch(() => ({ error: `Error ${res.status}` }));
+      if (!res.ok) throw new Error(body.error || `Error ${res.status}`);
+      Object.assign(r, { status: 'ok', data: body });
+    } catch (error) {
+      Object.assign(r, { status: 'error', error: error.message === 'Failed to fetch' ? 'No se pudo contactar al servidor' : error.message });
+    }
+    render();
+  }
+
+  async function run() {
+    const urls = [...new Set(linksEl.value.split(/\s+/).map((s) => s.trim()).filter(Boolean))];
+    if (!urls.length) return linksEl.focus();
+    $('run').disabled = true;
+    results = urls.map((url) => ({ url, status: 'pending' }));
+    render();
+    const queue = [...results];
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, async () => {
+      while (queue.length) await lookup(queue.shift());
+    }));
+    $('run').disabled = false;
+  }
+
+  const csvCell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+
+  $('run').onclick = run;
+  $('clear').onclick = () => { linksEl.value = ''; results = []; render(); linksEl.focus(); };
+  $('copyAll').onclick = (e) => copy(results.filter((r) => r.status === 'ok').map((r) => r.data.nombre).join('\n'), e.currentTarget);
+  $('csv').onclick = () => {
+    const header = ['Nombre beneficiario', 'Clave de rastreo', 'Monto', 'Fecha', 'Hora', 'Banco emisor', 'Banco receptor', 'Cuenta beneficiaria', 'RFC beneficiario', 'Enlace'];
+    const rows = results.filter((r) => r.status === 'ok').map(({ url, data: d }) => [
+      d.nombre, d.claveRastreo, d.monto, d.fechaOperacion, d.hora, d.ordenante.banco, d.beneficiario.banco, d.beneficiario.cuenta, d.beneficiario.rfc, url,
+    ]);
+    // BOM so Excel opens accented names correctly
+    download('ceps.csv', '﻿' + [header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
+  };
+  linksEl.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) run(); });
+  // Paste-and-go: pasting into an empty box runs the lookup right away
+  linksEl.addEventListener('paste', () => {
+    if (linksEl.value.trim() === '') setTimeout(run, 0);
+  });
+</script>
+</body>
+</html>
