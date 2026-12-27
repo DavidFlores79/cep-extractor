@@ -16,7 +16,7 @@ Docker:
 
 ```bash
 docker build -t cep-extractor .
-docker run -p 3000:3000 cep-extractor
+docker run -p 127.0.0.1:3000:3000 cep-extractor   # only reachable from this computer
 ```
 
 ## How it works
@@ -34,3 +34,7 @@ The server only fetches `www.banxico.org.mx/cep/go` links; any other URL is reje
 - This scrapes Banxico's public CEP page; it is not an official API. If Banxico changes the page, step 1 is the most likely to break and the app will show "El enlace no contiene datos del pago".
 - A CEP exists only after SPEI settles the payment. "Operación no encontrada" right after a transfer usually means try again later.
 - There is no authentication. The CEP contains names, accounts and RFCs, so only expose it on a trusted network.
+
+## License
+
+[MIT](LICENSE)
