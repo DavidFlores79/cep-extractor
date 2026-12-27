@@ -29,8 +29,9 @@ async function readJson(req) {
 }
 
 const server = createServer(async (req, res) => {
-  const { pathname } = new URL(req.url, 'http://localhost');
   try {
+    if (!URL.canParse(req.url, 'http://localhost')) throw new CepError('URL inválida', 400);
+    const { pathname } = new URL(req.url, 'http://localhost');
     if (req.method === 'GET' && pathname === '/') {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
       return res.end(indexHtml);
